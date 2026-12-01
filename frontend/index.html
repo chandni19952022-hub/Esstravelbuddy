@@ -152,6 +152,44 @@
   .route-end input[readonly] {
     cursor: default;
   }
+  .clock-card {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+    padding: 12px;
+    border-radius: 16px;
+    background: #F7F9FC;
+    border: 1.5px solid #E3EAF2;
+  }
+  .clock-card input[type="time"] {
+    width: 100%;
+    border: none;
+    background: #fff;
+    border-radius: 12px;
+    color-scheme: light;
+    color: var(--ink);
+    font-size: 28px;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    padding: 8px 10px;
+    min-height: 56px;
+  }
+  .clock-card input[type="time"]:focus {
+    outline: none;
+    box-shadow: 0 0 0 4px rgba(240, 122, 26, 0.18);
+  }
+  .clock-action {
+    border: none;
+    border-radius: 12px;
+    padding: 10px 12px;
+    font-size: 13px;
+    font-weight: 800;
+    color: #fff;
+    cursor: pointer;
+    background: linear-gradient(180deg, #F59A45 0%, #E06A12 100%);
+  }
+  .clock-action:hover { filter: brightness(1.05); }
   .route-end input:focus {
     border-color: #F07A1A;
     background: #fff;
@@ -534,15 +572,8 @@ const ROUTES = [
   { id: "other", label: "Other location" },
 ];
 const VEHICLES = ["Car", "Cab", "Auto", "Metro"];
-const TIMINGS = [
-  "9:30 AM – 5:30 PM",
-  "10:00 AM – 7:00 PM",
-  "11:00 AM – 8:00 PM",
-  "12:00 PM – 9:00 PM",
-  "10:30 AM – 7:30 PM",
-  "Other timing",
-];
-const DEFAULT_PROFILE = { route: "obs_to_lotus", vehicle: "Car", timing: TIMINGS[0] };
+const FLEX_MINUTES = 15;
+const DEFAULT_PROFILE = { route: "obs_to_lotus", vehicle: "Car" };
 
 // ---------- helpers ----------
 function initials(name) {
@@ -584,6 +615,109 @@ function formatDistance(m) {
   if (m === null || m === undefined || isNaN(m)) return null;
   if (m < 1000) return Math.round(m) + " m away";
   return (m / 1000).toFixed(1) + " km away";
+}
+function clockToMinutes(value) {
+  if (value == null || value === "") return null;
+  if (typeof value === "number" && isFinite(value)) {
+    const mins = Math.round(value);
+    return mins >= 0 && mins < 1440 ? mins : null;
+  }
+  const match = String(value).trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i);
+  if (!match) return null;
+  let hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (minutes > 59 || hours > 23) return null;
+  const meridiem = (match[3] || "").toUpperCase();
+  if (meridiem) {
+    if (hours < 1 || hours > 12) return null;
+    if (meridiem === "PM" && hours < 12) hours += 12;
+    if (meridiem === "AM" && hours === 12) hours = 0;
+  }
+  return hours * 60 + minutes;
+}
+function formatClock(mins) {
+  if (mins == null || isNaN(mins)) return "";
+  const wrapped = ((mins % 1440) + 1440) % 1440;
+  let hours = Math.floor(wrapped / 60);
+  const minutes = wrapped % 60;
+  const meridiem = hours >= 12 ? "PM" : "AM";
+  hours = hours % 12 || 12;
+  return hours + ":" + String(minutes).padStart(2, "0") + " " + meridiem;
+}
+function toTimeInput(mins) {
+  if (mins == null) return "";
+  return String(Math.floor(mins / 60)).padStart(2, "0") + ":" + String(mins % 60).padStart(2, "0");
+}
+function minutesFromNow(delta) {
+  const now = new Date();
+  return (now.getHours() * 60 + now.getMinutes() + delta + 1440) % 1440;
+}
+function openDeviceClock(node) {
+  if (!node) return;
+  try {
+    if (typeof node.showPicker === "function") {
+      node.showPicker();
+      return;
+    }
+  } catch (err) { /* the click still focuses the clock */ }
+  node.focus();
+}
+function minutesApart(a, b) {
+  if (a == null || b == null) return Infinity;
+  const diff = Math.abs(a - b);
+  return Math.min(diff, 1440 - diff);
+}
+function legacyWindows(timing) {
+  const text = String(timing || "");
+  const morningMatch = text.match(/Morning\s+(\d{1,2}:\d{2}\s*(?:AM|PM))/i);
+  const leaveMatch = text.match(/Leave\s+(\d{1,2}:\d{2}\s*(?:AM|PM))/i);
+  if (morningMatch || leaveMatch) {
+    return {
+      morning: morningMatch ? clockToMinutes(morningMatch[1]) : null,
+      evening: leaveMatch ? clockToMinutes(leaveMatch[1]) : null,
+    };
+  }
+  const parts = text.split(/\s*[–—-]\s*/);
+  if (parts.length < 2) return { morning: null, evening: null };
+  return { morning: clockToMinutes(parts[0]), evening: clockToMinutes(parts[1]) };
+}
+function profileTimes(profile) {
+  if (!profile) return { morning: null, evening: null };
+  if ("morningTime" in profile || "eveningTime" in profile) {
+    return {
+      morning: clockToMinutes(profile.morningTime),
+      evening: clockToMinutes(profile.eveningTime),
+    };
+  }
+  return legacyWindows(profile.timing);
+}
+function timingLabel(morning, evening) {
+  const bits = [];
+  if (morning != null) bits.push("Morning " + formatClock(morning));
+  if (evening != null) bits.push("Leave " + formatClock(evening));
+  return bits.join(" · ");
+}
+function flexibleMatch(mine, theirs) {
+  const a = profileTimes(mine);
+  const b = profileTimes(theirs);
+  const morning = a.morning != null && b.morning != null && minutesApart(a.morning, b.morning) <= FLEX_MINUTES;
+  const evening = a.evening != null && b.evening != null && minutesApart(a.evening, b.evening) <= FLEX_MINUTES;
+  if (!morning && !evening) return null;
+  return { morning, evening, theirs: b, mine: a };
+}
+function matchNote(mine, theirs) {
+  const flex = flexibleMatch(mine, theirs);
+  if (!flex) return "";
+  const parts = [];
+  if (flex.morning) {
+    const gap = minutesApart(flex.mine.morning, flex.theirs.morning);
+    parts.push("Morning " + formatClock(flex.theirs.morning) + (gap ? " · " + gap + " min apart" : ""));
+  }
+  if (flex.evening) {
+    const gap = minutesApart(flex.mine.evening, flex.theirs.evening);
+    parts.push("Leave " + formatClock(flex.theirs.evening) + (gap ? " · " + gap + " min apart" : ""));
+  }
+  return parts.join(" · ");
 }
 function mapsPinUrl(lat, lon) {
   return "https://www.google.com/maps?q=" + encodeURIComponent(lat + "," + lon);
@@ -1232,11 +1366,15 @@ function HomeTab({
   const [toSuggestions, setToSuggestions] = useState([]);
   const [toFocused, setToFocused] = useState(false);
   const [vehicle, setVehicle] = useState((saved && saved.vehicle) || DEFAULT_PROFILE.vehicle);
-  const [timing, setTiming] = useState((saved && saved.timing) || "");
+  const initialTimes = profileTimes(saved);
+  const [morningTime, setMorningTime] = useState(initialTimes.morning);
+  const [eveningTime, setEveningTime] = useState(initialTimes.evening);
   const [photo, setPhoto] = useState((saved && saved.photo) || null);
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
   const fileRef = useRef(null);
+  const morningClockRef = useRef(null);
+  const eveningClockRef = useRef(null);
 
   useEffect(() => {
     if (!saved || dirty) return;
@@ -1244,15 +1382,19 @@ function HomeTab({
     setRouteFrom(saved.routeFrom || "");
     setRouteTo(saved.routeTo || "");
     setVehicle(saved.vehicle || DEFAULT_PROFILE.vehicle);
-    setTiming(saved.timing || "");
+    const times = profileTimes(saved);
+    setMorningTime(times.morning);
+    setEveningTime(times.evening);
     setPhoto(saved.photo || null);
   }, [saved && saved.updatedAt]);
 
-  const timingChosen = !!timing;
-  const sameTiming = (empId) => {
-    const profile = profiles[empId];
-    return !!(timingChosen && profile && profile.timing === timing);
+  const timingLabelText = timingLabel(morningTime, eveningTime);
+  const timingChosen = morningTime != null || eveningTime != null;
+  const mineTimes = {
+    morningTime: morningTime == null ? "" : toTimeInput(morningTime),
+    eveningTime: eveningTime == null ? "" : toTimeInput(eveningTime),
   };
+  const sameTiming = (empId) => !!(timingChosen && flexibleMatch(mineTimes, profiles[empId]));
   const others = timingChosen
     ? presenceList
       .filter(p => p.empId !== session.empId && sameTiming(p.empId))
@@ -1271,7 +1413,7 @@ function HomeTab({
   };
   const matches = timingChosen
     ? Object.values(profiles)
-      .filter(p => p.empId !== session.empId && p.timing === timing)
+      .filter(p => p.empId !== session.empId && sameTiming(p.empId))
       .map(asMatch)
       .sort((a, b) => Number(b.checkedIn) - Number(a.checkedIn))
     : [];
@@ -1291,10 +1433,11 @@ function HomeTab({
 
   const liveFrom = namedPlace(placeLabel);
 
-  const save = async (nextTiming) => {
-    const chosen = nextTiming || timing;
-    if (!chosen) {
-      pushNotification("Select a preferred travel timing first", { title: "Timing required", icon: "clock" });
+  const save = async (nextMorning, nextEvening) => {
+    const morning = nextMorning === undefined ? morningTime : nextMorning;
+    const evening = nextEvening === undefined ? eveningTime : nextEvening;
+    if (morning == null && evening == null) {
+      pushNotification("Set a morning or leave-office time first", { title: "Timing required", icon: "clock" });
       return;
     }
     const from = route === "other" ? (liveFrom || routeFrom.trim()) : routeFrom.trim();
@@ -1309,19 +1452,29 @@ function HomeTab({
     }
     setSaving(true);
     try {
-      await onSaveProfile({ route, routeFrom: from, routeTo: to, vehicle, timing: chosen, photo, name: session.name, updatedAt: Date.now() });
+      await onSaveProfile({
+        route, routeFrom: from, routeTo: to, vehicle, photo, name: session.name, updatedAt: Date.now(),
+        timing: timingLabel(morning, evening),
+        morningTime: morning == null ? "" : toTimeInput(morning),
+        eveningTime: evening == null ? "" : toTimeInput(evening),
+      });
       setDirty(false);
-      if (!nextTiming) pushNotification("Profile saved for this commute", { title: "Saved", icon: "save" });
+      if (nextMorning === undefined && nextEvening === undefined) pushNotification("Profile saved for this commute", { title: "Saved", icon: "save" });
     } catch (e) {
       pushNotification("Could not save profile", { title: "Error", icon: "x" });
     }
     setSaving(false);
   };
 
-  const chooseTiming = (value) => {
-    setTiming(value);
+  const chooseMorning = (mins) => {
+    setMorningTime(mins);
     setDirty(true);
-    save(value);
+    save(mins, eveningTime);
+  };
+  const chooseEvening = (mins) => {
+    setEveningTime(mins);
+    setDirty(true);
+    save(morningTime, mins);
   };
 
   useEffect(() => {
@@ -1449,13 +1602,53 @@ function HomeTab({
           )
         ),
         h("div", null,
-          h(SectionLabel, null, "Preferred travel timing"),
-          h("div", { className: "text-xs font-semibold mb-2", style: { color: "#C0453A" } }, timingChosen ? "Only colleagues with this timing are shown, with their location." : "Required. Choose a timing before requests, matches, or check-in actions."),
-          h("div", { className: "flex flex-wrap gap-2" },
-            TIMINGS.map(t => h(Chip, {
-              key: t, label: t, active: timing === t, onClick: () => chooseTiming(t),
-              icon: h(Icon, { name: "clock", size: 12, color: timing === t ? "#fff" : "var(--tealMid)" }),
-            }))
+          h(SectionLabel, null, "When you travel"),
+          h("div", { className: "text-xs font-semibold mb-2 leading-relaxed", style: { color: timingChosen ? "var(--muted)" : "#C0453A" } },
+            "Pick any time on the clock, morning or evening. On the metro and reaching in 15 minutes? Tap Reach in 15 min and that clock time is filled in. Evening works the same way. Someone 15 minutes early or 15 minutes late still matches."
+          ),
+          h("div", { className: "route-ends" },
+            h("div", { className: "clock-card" },
+              h("button", {
+                type: "button",
+                className: "text-[11px] font-extrabold text-left",
+                style: { letterSpacing: "0.06em", textTransform: "uppercase", color: "var(--tealMid)", background: "none", border: "none", padding: 0 },
+                onClick: () => openDeviceClock(morningClockRef.current),
+              }, "Morning · when you reach"),
+              h("input", {
+                ref: morningClockRef,
+                type: "time",
+                step: 60,
+                value: toTimeInput(morningTime),
+                "aria-label": "Morning time on the clock",
+                onChange: (e) => chooseMorning(clockToMinutes(e.target.value)),
+              }),
+              h("button", {
+                type: "button",
+                className: "clock-action",
+                onClick: () => chooseMorning(minutesFromNow(FLEX_MINUTES)),
+              }, "Reach in 15 min")
+            ),
+            h("div", { className: "clock-card" },
+              h("button", {
+                type: "button",
+                className: "text-[11px] font-extrabold text-left",
+                style: { letterSpacing: "0.06em", textTransform: "uppercase", color: "var(--tealMid)", background: "none", border: "none", padding: 0 },
+                onClick: () => openDeviceClock(eveningClockRef.current),
+              }, "Evening · when you leave"),
+              h("input", {
+                ref: eveningClockRef,
+                type: "time",
+                step: 60,
+                value: toTimeInput(eveningTime),
+                "aria-label": "Evening time on the clock",
+                onChange: (e) => chooseEvening(clockToMinutes(e.target.value)),
+              }),
+              h("button", {
+                type: "button",
+                className: "clock-action",
+                onClick: () => chooseEvening(minutesFromNow(FLEX_MINUTES)),
+              }, "Leave in 15 min")
+            )
           )
         )
       )
@@ -1465,8 +1658,8 @@ function HomeTab({
     !timingChosen && h(Card, { style: { padding: 20 } },
       h(EmptyState, {
         icon: "clock",
-        title: "Select a travel timing",
-        text: "Timing is required. Until you choose one, requests, matches, and colleague actions stay closed.",
+        title: "Pick a time on the clock",
+        text: "Choose any morning reach time or evening leave time. Reach in 15 min and Leave in 15 min fill the clock for you.",
       })
     ),
 
@@ -1503,13 +1696,13 @@ function HomeTab({
           h("span", { className: "icon-bubble" }, h(Icon, { name: "handshake", size: 16, color: "var(--accent)" })),
           h("div", { className: "text-[15px] font-bold leading-snug", style: { color: "var(--ink)" } }, "Find travel partners"),
           h("div", { className: "count-pill rounded-full text-[11px] px-2.5 py-1" }, matches.length + " match" + (matches.length === 1 ? "" : "es")),
-          h("div", { className: "section-sub text-xs", style: { color: "var(--muted)" } }, "Same timing · " + timing)
+          h("div", { className: "section-sub text-xs", style: { color: "var(--muted)" } }, "Within 15 minutes · " + timingLabelText)
         ),
         matches.length === 0
           ? h(EmptyState, {
               icon: "handshake",
               title: "Waiting for matches",
-              text: "No one else has selected " + timing + " yet. When they do, they appear here with their location.",
+              text: "No one is within 15 minutes of your time yet. Leave at 4:45 PM and a colleague leaving at 5:00 PM will show up here.",
             })
           : h("div", { className: "flex flex-col gap-2 mt-2" },
               matches.map(m => {
@@ -1554,7 +1747,8 @@ function HomeTab({
                       h("div", { className: "flex items-start justify-between gap-2 flex-wrap" },
                         h("div", { className: "min-w-0 flex-1" },
                           h("div", { className: "text-sm font-bold truncate", style: { color: "var(--ink)" } }, plainLabel(m.name)),
-                          h("div", { className: "text-xs", style: { color: "var(--muted)", overflowWrap: "anywhere" } }, m.vehicle + " · " + routeLabel(m))
+                          h("div", { className: "text-xs", style: { color: "var(--muted)", overflowWrap: "anywhere" } }, m.vehicle + " · " + routeLabel(m)),
+                          h("div", { className: "text-xs font-semibold mt-0.5", style: { color: "var(--teal)", overflowWrap: "anywhere" } }, matchNote(mineTimes, m))
                         ),
                         h("div", { className: "partner-actions" }, status)
                       ),
@@ -1588,11 +1782,11 @@ function HomeTab({
         }, others.length),
         h("div", null,
           h("div", { className: "text-[15px] font-bold", style: { color: "var(--ink)" } }, others.length + (others.length === 1 ? " colleague" : " colleagues") + " at OBS"),
-          h("div", { className: "text-xs", style: { color: "var(--muted)" } }, "Checked in with the same timing")
+          h("div", { className: "text-xs", style: { color: "var(--muted)" } }, "Checked in within 15 minutes of your time")
         )
       ),
       others.length === 0
-        ? h(EmptyState, { icon: "users", title: "No one with this timing is checked in", text: "When a colleague with " + timing + " checks in, their location and distance show here." })
+        ? h(EmptyState, { icon: "users", title: "No one near your time is checked in", text: "When a colleague within 15 minutes of your morning or leave time checks in, their location shows here." })
         : h("div", { className: "flex flex-col gap-2.5" },
             others.map(p => {
               const hasPin = p.lat != null && p.lon != null;

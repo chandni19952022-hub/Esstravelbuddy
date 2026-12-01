@@ -67,6 +67,19 @@ def _clip_text(value, limit: int = 80) -> str:
     return text.strip()[:limit]
 
 
+def _clock_hhmm(value) -> str:
+    text = str(value or "").strip()
+    if not text or ":" not in text:
+        return ""
+    hours, minutes = text.split(":", 1)
+    if not (hours.isdigit() and minutes[:2].isdigit()):
+        return ""
+    hh, mm = int(hours), int(minutes[:2])
+    if 0 <= hh <= 23 and 0 <= mm <= 59:
+        return f"{hh:02d}:{mm:02d}"
+    return ""
+
+
 def _format_place(data: dict) -> str:
     """Turn a map lookup into the place name at that pin: landmark, sector, city."""
     addr = data.get("address") or {}
@@ -521,7 +534,9 @@ def upsert_profile(emp_id: str):
             "routeFrom": _clip_text(body.get("routeFrom") if "routeFrom" in body else prev.get("routeFrom"), 120),
             "routeTo": _clip_text(body.get("routeTo") if "routeTo" in body else prev.get("routeTo"), 120),
             "vehicle": body.get("vehicle") or prev.get("vehicle") or "Car",
-            "timing": body.get("timing") or prev.get("timing") or "9:30 AM – 5:30 PM",
+            "timing": _clip_text(body.get("timing") if "timing" in body else prev.get("timing"), 80),
+            "morningTime": _clock_hhmm(body.get("morningTime") if "morningTime" in body else prev.get("morningTime")),
+            "eveningTime": _clock_hhmm(body.get("eveningTime") if "eveningTime" in body else prev.get("eveningTime")),
             "updatedAt": body.get("updatedAt") or _now_ms(),
         }
         if "photo" in body:
