@@ -6,7 +6,8 @@
   const API_BASE = (global.COMMUTE_API_BASE || "").replace(/\/$/, "");
   const OBJECT_COLLECTIONS = new Set(["presence", "profiles"]);
   const LIST_COLLECTIONS = ["groups", "chat", "feedback", "rideRequests"];
-  const POLL_VISIBLE_MS = 20000;
+  // Polls are tiny ("unchanged") when nothing happened, so a short interval stays cheap.
+  const POLL_VISIBLE_MS = 4000;
   const POLL_HIDDEN_MS = 60000;
 
   function createDbClient() {
@@ -69,6 +70,7 @@
 
     function applyServerSnapshot(data) {
       if (!data || typeof data !== "object") return;
+      if (data.unchanged) return;
       if (data.version != null && data.version === snapshot.version) return;
       snapshot = {
         version: data.version != null ? data.version : snapshot.version,
@@ -83,7 +85,8 @@
     }
 
     async function refresh() {
-      const res = await fetch(API_BASE + "/api/snapshot", { cache: "no-store" });
+      const since = snapshot.version >= 0 ? "?since=" + snapshot.version : "";
+      const res = await fetch(API_BASE + "/api/snapshot" + since, { cache: "no-store" });
       if (!res.ok) throw new Error("snapshot failed: " + res.status);
       applyServerSnapshot(await res.json());
     }
@@ -121,6 +124,8 @@
         const text = await res.text().catch(() => "");
         throw new Error(method + " " + path + " -> " + res.status + " " + text);
       }
+      // Show our own change right away instead of waiting for the next poll.
+      refresh().catch(() => {});
       if (res.status === 204) return null;
       return res.json();
     }

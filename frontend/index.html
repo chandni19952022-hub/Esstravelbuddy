@@ -457,8 +457,9 @@
     color: var(--ink);
     border: 2px solid var(--accent);
     border-radius: 16px;
-    animation: slideInRight 0.28s ease-out, alertGlow 1.35s ease-out 3;
+    animation: slideInRight 0.22s ease-out, toastOut 0.25s ease-in 1.75s forwards;
   }
+  @keyframes toastOut { to { opacity: 0; transform: translateX(24px); } }
   @keyframes notifyPulse {
     0% { box-shadow: 0 0 0 0 rgba(240, 122, 26, 0.75); }
     70% { box-shadow: 0 0 0 8px rgba(240, 122, 26, 0); }
@@ -573,6 +574,7 @@ const ROUTES = [
 ];
 const VEHICLES = ["Car", "Cab", "Auto", "Metro"];
 const FLEX_MINUTES = 15;
+const TOAST_MS = 2000;
 const DEFAULT_PROFILE = { route: "obs_to_lotus", vehicle: "Car" };
 
 // ---------- helpers ----------
@@ -757,7 +759,7 @@ function tryBrowserPush(title, body) {
   if (Notification.permission === "granted") {
     try {
       const n = new Notification(title || "ESS Travel Buddy", { body: body || "", silent: true, icon: "/logo.png" });
-      setTimeout(() => n.close(), 5000);
+      setTimeout(() => n.close(), TOAST_MS + 500);
     } catch (e) {}
   }
 }
@@ -849,7 +851,7 @@ function routeLabel(idOrProfile) {
 function Avatar({ name, size = 36, verified, photo }) {
   return h("div", { className: "relative shrink-0", style: { width: size, height: size } },
     photo
-      ? h("img", { src: photo, alt: name || "Profile", className: "rounded-full w-full h-full", style: { objectFit: "cover", display: "block", background: "var(--teal)" } })
+      ? h("img", { src: photo, alt: name || "Profile", loading: "lazy", decoding: "async", className: "rounded-full w-full h-full", style: { objectFit: "cover", display: "block", background: "var(--teal)" } })
       : h("div", { className: "flex items-center justify-center rounded-full w-full h-full", style: { background: "var(--teal)", color: "#fff", fontWeight: 600, fontSize: size * 0.38 } }, initials(name)),
     verified && h("div", { className: "absolute flex items-center justify-center rounded-full", style: { width: size * 0.42, height: size * 0.42, right: -2, bottom: -2, background: "var(--reed)", border: "2px solid var(--card)" } },
       h(Icon, { name: "check", size: size * 0.24, color: "#fff" })
@@ -875,14 +877,15 @@ function Card({ children, style, className }) {
 
 // ---------- Notification toasts (right side) ----------
 function NotificationStack({ notifications, onOpen }) {
-  if (!notifications.length) return null;
-  return h("div", { className: "fixed z-50 flex flex-col gap-2", style: { top: 72, right: 12, width: "min(320px, calc(100vw - 24px))" } },
-    notifications.map(n => h("button", {
+  const toasts = notifications.filter(n => n.toast);
+  if (!toasts.length) return null;
+  return h("div", { className: "fixed z-50 flex flex-col gap-2", style: { top: 72, right: 12, width: "min(320px, calc(100vw - 24px))", pointerEvents: "none" } },
+    toasts.map(n => h("button", {
       key: n.id,
       type: "button",
       onClick: () => onOpen && onOpen(n),
       className: "notify-alert px-3.5 py-3 text-left",
-      style: { cursor: onOpen ? "pointer" : "default" },
+      style: { cursor: onOpen ? "pointer" : "default", pointerEvents: "auto" },
     },
       h("div", { className: "flex items-start gap-2.5" },
         h("div", { className: "mt-0.5 flex items-center justify-center rounded-full shrink-0", style: { width: 32, height: 32, background: "var(--accent)", boxShadow: "0 6px 14px rgba(240,122,26,0.35)" } },
@@ -1060,7 +1063,7 @@ function Field({ label, value, onChange, placeholder, type = "text" }) {
 }
 
 // ---------- Top bar ----------
-function TopBar({ tab, session, photo, onLogout, onOpenSafety, notifications, onOpenNotification, onHome, onBack }) {
+function TopBar({ tab, session, photo, onLogout, onOpenSafety, notifications, onOpenNotification, onClearAlerts, onHome, onBack }) {
   const [showMenu, setShowMenu] = useState(false);
   const [showAlerts, setShowAlerts] = useState(false);
   const alerts = notifications || [];
@@ -1106,7 +1109,11 @@ function TopBar({ tab, session, photo, onLogout, onOpenSafety, notifications, on
           h("button", {
             type: "button",
             title: "Notifications",
-            onClick: () => { setShowAlerts(open => !open); setShowMenu(false); },
+            onClick: () => {
+              if (showAlerts && alertCount && onClearAlerts) onClearAlerts();
+              setShowAlerts(open => !open);
+              setShowMenu(false);
+            },
             className: "relative flex items-center justify-center rounded-full",
             style: {
               width: 36,
@@ -2287,8 +2294,10 @@ function App() {
   const pushNotification = useCallback((text, opts = {}) => {
     const id = Date.now() + "-" + Math.random().toString(36).slice(2, 6);
     const kind = opts.kind || "info";
-    setNotifications(list => [...list, { id, text, title: opts.title || null, icon: opts.icon || "bell", kind, threadId: opts.threadId || null }]);
-    setTimeout(() => setNotifications(list => list.filter(n => n.id !== id)), opts.duration || 6000);
+    // Popup toasts vanish after ~2s; the bell keeps the item until it is opened or cleared.
+    const toastMs = opts.duration || TOAST_MS;
+    setNotifications(list => [...list, { id, text, title: opts.title || null, icon: opts.icon || "bell", kind, threadId: opts.threadId || null, toast: true }].slice(-20));
+    setTimeout(() => setNotifications(list => list.map(n => n.id === id ? { ...n, toast: false } : n)), toastMs);
     if (opts.sound !== false && (kind === "chat" || kind === "request" || opts.sound === true)) {
       playNotifyDing(kind === "request" ? "request" : "chat");
     }
@@ -2684,6 +2693,7 @@ function App() {
         else goTab("home", { replace: true });
       },
       notifications,
+      onClearAlerts: () => setNotifications([]),
       onOpenNotification: (n) => {
         if (n.kind === "chat") { if (n.threadId) setChatFocus(n.threadId); goTab("chat"); setHasNewChat(false); lastSeenChat.current = Date.now(); }
         if (n.kind === "request") goTab("home");

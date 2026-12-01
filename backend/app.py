@@ -246,6 +246,17 @@ def _prune_presence_locked() -> None:
         del _store["presence"][k]
 
 
+PHOTO_URL_PREFIX = "/api/photo/"
+
+
+def _public_profile(emp_id: str, record: dict) -> dict:
+    """Profile for API output: swap the big base64 photo for a small cacheable URL."""
+    out = {k: v for k, v in record.items() if k != "photo"}
+    if record.get("photo"):
+        out["photo"] = f"{PHOTO_URL_PREFIX}{quote(emp_id, safe='')}?v={record.get('updatedAt') or 0}"
+    return out
+
+
 def snapshot() -> dict:
     with _lock:
         _prune_presence_locked()
@@ -255,7 +266,7 @@ def snapshot() -> dict:
             "groups": [{"id": gid, **g} for gid, g in _store["groups"].items()],
             "chat": list(_store["chat"][-100:]),
             "feedback": list(_store["feedback"]),
-            "profiles": dict(_store["profiles"]),
+            "profiles": {eid: _public_profile(eid, rec) for eid, rec in _store["profiles"].items()},
             "rideRequests": [{"id": rid, **r} for rid, r in _store["rideRequests"].items()],
         }
 
@@ -332,6 +343,12 @@ def auth_reset_password():
 
 @app.get("/api/snapshot")
 def get_snapshot():
+    # Cheap poll: if nothing changed since the client's version, skip the full payload.
+    since = request.args.get("since", type=int)
+    if since is not None:
+        with _lock:
+            if since == _version:
+                return jsonify({"version": _version, "unchanged": True})
     return jsonify(snapshot())
 
 
@@ -540,12 +557,40 @@ def upsert_profile(emp_id: str):
             "updatedAt": body.get("updatedAt") or _now_ms(),
         }
         if "photo" in body:
-            record["photo"] = photo or None
+            if isinstance(photo, str) and photo.startswith("data:image/"):
+                record["photo"] = photo
+            elif isinstance(photo, str) and photo.startswith(PHOTO_URL_PREFIX):
+                record["photo"] = prev.get("photo")  # unchanged: client echoed the URL back
+            else:
+                record["photo"] = None
         elif prev.get("photo"):
             record["photo"] = prev["photo"]
         _store["profiles"][emp_id] = record
         _bump()
-    return jsonify(record)
+        out = _public_profile(emp_id, record)
+    return jsonify(out)
+
+
+@app.get("/api/photo/<emp_id>")
+def profile_photo(emp_id: str):
+    """Serve a profile photo as a real image so browsers can cache it."""
+    import base64
+
+    with _lock:
+        photo = (_store["profiles"].get(emp_id) or {}).get("photo")
+    if not photo or "," not in photo:
+        return Response(status=404)
+    header, encoded = photo.split(",", 1)
+    mime = header[5:].split(";")[0] or "image/jpeg"
+    try:
+        data = base64.b64decode(encoded)
+    except Exception:
+        return Response(status=404)
+    return Response(
+        data,
+        mimetype=mime,
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
 
 
 @app.post("/api/ride-requests")
